@@ -72,6 +72,12 @@ static const struct device *ledr_dev, *ledg_dev, *ledb_dev;
 #endif
 static struct gpio_callback chg_cb;
 
+/* Debounce work for the STAT pin. The GPIO callback runs in ISR context, where
+ * blocking calls are illegal, so the settle delay is expressed as a delayed work
+ * item instead of a sleep. Rescheduling also collapses contact bounce into a
+ * single update. */
+static struct k_work_delayable chg_debounce_work;
+
 /* Maintenance thread: reapply charging state periodically to suppress widget while charging. */
 K_THREAD_STACK_DEFINE(chg_maint_stack, 512);
 static struct k_thread chg_maint_thread;
@@ -161,13 +167,21 @@ static void apply_charging_color(bool charging)
 #endif
 }
 
-/* IRQ handler: short debounce -> read raw -> update state -> apply behavior. */
-static void chg_handler(const struct device *port, struct gpio_callback *cb, uint32_t pins)
+/* Debounced worker: read raw -> update state -> apply behavior. Runs in thread
+ * context, so reading and driving the LEDs here is safe. */
+static void chg_debounce_handler(struct k_work *work)
 {
-    k_sleep(K_MSEC(8));
     bool charging = read_charging();
     atomic_set(&is_charging, charging);
     apply_charging_color(charging);
+}
+
+/* IRQ handler: defer everything. This runs in ISR context, so it must not block;
+ * the previous k_sleep() here was an illegal blocking call from an interrupt and
+ * could corrupt the scheduler, taking the whole device down until a reset. */
+static void chg_handler(const struct device *port, struct gpio_callback *cb, uint32_t pins)
+{
+    k_work_reschedule(&chg_debounce_work, K_MSEC(8));
 }
 
 /* Battery state changed event handler: update LED color if charging. */
@@ -258,6 +272,9 @@ static int charge_indicator_init(void)
     bool charging_init = (c1 && c2);
     atomic_set(&is_charging, charging_init);
     apply_charging_color(charging_init);
+
+    /* Debounce work must exist before the interrupt can fire. */
+    k_work_init_delayable(&chg_debounce_work, chg_debounce_handler);
 
     /* IRQ on both edges. */
     ret = gpio_pin_interrupt_configure(chg_dev, CHG_PIN_NUM, GPIO_INT_EDGE_BOTH);
