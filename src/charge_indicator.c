@@ -122,8 +122,12 @@ static int get_battery_level_color(void)
         return CONFIG_CHG_BATTERY_COLOR_LOW;
     } else if (battery_pct < CONFIG_CHG_BATTERY_LEVEL_HIGH) {
         return CONFIG_CHG_BATTERY_COLOR_MEDIUM;
-    } else {
+    } else if (battery_pct < CONFIG_CHG_BATTERY_LEVEL_FULL) {
         return CONFIG_CHG_BATTERY_COLOR_HIGH;
+    } else {
+        /* Nearly done. Defaults to LEVEL_FULL = 101, which no percentage can
+         * reach, so a config that does not set it keeps the four bands it had. */
+        return CONFIG_CHG_BATTERY_COLOR_FULL;
     }
 }
 #endif

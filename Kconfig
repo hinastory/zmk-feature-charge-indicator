@@ -67,6 +67,22 @@ config CHG_BATTERY_COLOR_CRITICAL
     help
       0 Black, 1 Red, 2 Green, 3 Yellow, 4 Blue, 5 Magenta, 6 Cyan, 7 White
 
+config CHG_BATTERY_LEVEL_FULL
+    int "Full battery level percentage"
+    range 0 101
+    default 101
+    help
+      At or above this, CHG_BATTERY_COLOR_FULL is used. 101 is out of reach
+      for a percentage, so leaving it alone keeps the four bands this had
+      before the level was added.
+
+config CHG_BATTERY_COLOR_FULL
+    int "Color at or above LEVEL_FULL"
+    range 0 7
+    default 0
+    help
+      0 Black, 1 Red, 2 Green, 3 Yellow, 4 Blue, 5 Magenta, 6 Cyan, 7 White
+
 config CHG_BATTERY_COLOR_MISSING
     int "Color for battery not detected"
     range 0 7
