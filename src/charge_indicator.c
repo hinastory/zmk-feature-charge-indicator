@@ -17,6 +17,13 @@
 #include <zmk/event_manager.h>
 #include <zmk/events/battery_state_changed.h>
 
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_FULL_CHARGE_CALIBRATION) && defined(CONFIG_SOC_SERIES_NRF52X)
+#include <hal/nrf_power.h>
+#if defined(POWER_USBREGSTATUS_VBUSDETECT_Msk)
+#define CHG_CALIBRATE_AT_END_OF_CHARGE 1
+#endif
+#endif
+
 LOG_MODULE_REGISTER(charge_indicator, CONFIG_ZMK_LOG_LEVEL);
 
 
@@ -77,6 +84,28 @@ static struct gpio_callback chg_cb;
  * item instead of a sleep. Rescheduling also collapses contact bounce into a
  * single update. */
 static struct k_work_delayable chg_debounce_work;
+
+#ifdef CHG_CALIBRATE_AT_END_OF_CHARGE
+/* STAT also goes high when the cable is pulled mid-charge, so wait a moment
+ * and only treat it as the end of a charge if USB power is still there. At
+ * that point the charger has just been holding the cell at its regulation
+ * voltage, which gives the battery reading a known reference. */
+static struct k_work_delayable chg_end_work;
+static inline bool read_charging(void);
+
+static void chg_end_handler(struct k_work *work)
+{
+    if (read_charging()) {
+        return;
+    }
+    if (!nrf_power_usbregstatus_vbusdet_get(NRF_POWER)) {
+        LOG_INF("Charging stopped without USB power: not a full charge");
+        return;
+    }
+    LOG_INF("Charge complete on USB power: calibrating battery reading");
+    zmk_battery_calibrate_full();
+}
+#endif
 
 /* Maintenance thread: reapply charging state periodically to suppress widget while charging. */
 K_THREAD_STACK_DEFINE(chg_maint_stack, 512);
@@ -176,7 +205,14 @@ static void apply_charging_color(bool charging)
 static void chg_debounce_handler(struct k_work *work)
 {
     bool charging = read_charging();
-    atomic_set(&is_charging, charging);
+    bool was_charging = atomic_set(&is_charging, charging);
+#ifdef CHG_CALIBRATE_AT_END_OF_CHARGE
+    if (was_charging && !charging) {
+        k_work_reschedule(&chg_end_work, K_MSEC(500));
+    }
+#else
+    ARG_UNUSED(was_charging);
+#endif
     apply_charging_color(charging);
 }
 
@@ -279,6 +315,9 @@ static int charge_indicator_init(void)
 
     /* Debounce work must exist before the interrupt can fire. */
     k_work_init_delayable(&chg_debounce_work, chg_debounce_handler);
+#ifdef CHG_CALIBRATE_AT_END_OF_CHARGE
+    k_work_init_delayable(&chg_end_work, chg_end_handler);
+#endif
 
     /* IRQ on both edges. */
     ret = gpio_pin_interrupt_configure(chg_dev, CHG_PIN_NUM, GPIO_INT_EDGE_BOTH);
